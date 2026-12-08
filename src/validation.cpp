@@ -480,21 +480,30 @@ bool CheckSequenceLocks(const CTransaction &tx, int flags, LockPoints* lp, bool 
 }
 
 
-unsigned int GetLegacySigOpCount(const CTransaction& tx)
+/** The script flags for OP_CHECKSIGPQVERIFY where it is enforced: Falcon-512 and SHRINCS only where the chain accepts them */
+static unsigned int CheckSigPQFlags(const CChainParams& chainparams)
+{
+    const Consensus::Params& consensus = chainparams.GetConsensus(0);
+    return SCRIPT_VERIFY_CHECKSIGPQ | (consensus.fCheckSigPQFalcon ? SCRIPT_VERIFY_CHECKSIGPQ_FALCON : 0)
+                                    | (consensus.fCheckSigPQShrincs ? SCRIPT_VERIFY_CHECKSIGPQ_SHRINCS : 0);
+}
+
+unsigned int GetLegacySigOpCount(const CTransaction& tx, bool fCountPQ)
 {
     unsigned int nSigOps = 0;
     for (const auto& txin : tx.vin)
     {
-        nSigOps += txin.scriptSig.GetSigOpCount(false);
+        nSigOps += txin.scriptSig.GetSigOpCount(false, fCountPQ);
     }
     for (const auto& txout : tx.vout)
     {
-        nSigOps += txout.scriptPubKey.GetSigOpCount(false);
+        // An output's post-quantum checks run when it is spent, and are counted then.
+        nSigOps += txout.scriptPubKey.GetSigOpCount(false, false);
     }
     return nSigOps;
 }
 
-unsigned int GetP2SHSigOpCount(const CTransaction& tx, const CCoinsViewCache& inputs)
+unsigned int GetP2SHSigOpCount(const CTransaction& tx, const CCoinsViewCache& inputs, bool fCountPQ)
 {
     if (tx.IsCoinBase())
         return 0;
@@ -504,26 +513,35 @@ unsigned int GetP2SHSigOpCount(const CTransaction& tx, const CCoinsViewCache& in
     {
         const CTxOut &prevout = inputs.GetOutputFor(tx.vin[i]);
         if (prevout.scriptPubKey.IsPayToScriptHash())
-            nSigOps += prevout.scriptPubKey.GetSigOpCount(tx.vin[i].scriptSig);
+            nSigOps += prevout.scriptPubKey.GetSigOpCount(tx.vin[i].scriptSig, fCountPQ);
     }
     return nSigOps;
 }
 
 int64_t GetTransactionSigOpCost(const CTransaction& tx, const CCoinsViewCache& inputs, int flags)
 {
-    int64_t nSigOps = GetLegacySigOpCount(tx) * WITNESS_SCALE_FACTOR;
+    const bool fCountPQ = (flags & SCRIPT_VERIFY_CHECKSIGPQ) != 0;
+    int64_t nSigOps = GetLegacySigOpCount(tx, fCountPQ) * WITNESS_SCALE_FACTOR;
 
     if (tx.IsCoinBase())
         return nSigOps;
 
     if (flags & SCRIPT_VERIFY_P2SH) {
-        nSigOps += GetP2SHSigOpCount(tx, inputs) * WITNESS_SCALE_FACTOR;
+        nSigOps += GetP2SHSigOpCount(tx, inputs, fCountPQ) * WITNESS_SCALE_FACTOR;
     }
 
     for (unsigned int i = 0; i < tx.vin.size(); i++)
     {
         const CTxOut &prevout = inputs.GetOutputFor(tx.vin[i]);
         nSigOps += CountWitnessSigOps(tx.vin[i].scriptSig, prevout.scriptPubKey, &tx.vin[i].scriptWitness, flags);
+
+        // A bare output's post-quantum checks run when it is spent, so they are counted here
+        // and not where the output is created.
+        int nVersion;
+        std::vector<unsigned char> program;
+        const CScript& script = prevout.scriptPubKey;
+        if (fCountPQ && !script.IsPayToScriptHash() && !script.IsWitnessProgram(nVersion, program))
+            nSigOps += (script.GetSigOpCount(false, true) - script.GetSigOpCount(false, false)) * WITNESS_SCALE_FACTOR;
     }
     return nSigOps;
 }
@@ -643,7 +661,8 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
 
     // Rather not work on nonstandard transactions (unless -testnet/-regtest)
     std::string reason;
-    if (fRequireStandard && !IsStandardTx(tx, reason, witnessEnabled))
+    const bool pqEnabled = IsCheckSigPQEnabled(chainActive.Tip(), Params());
+    if (fRequireStandard && !IsStandardTx(tx, reason, witnessEnabled, pqEnabled, Params().GetConsensus(0).fCheckSigPQFalcon))
         return state.DoS(0, false, REJECT_NONSTANDARD, reason);
 
     // Only accept nLockTime-using transactions that can be mined in the next
@@ -762,7 +781,8 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         if (tx.HasWitness() && fRequireStandard && !IsWitnessStandard(tx, view))
             return state.DoS(0, false, REJECT_NONSTANDARD, "bad-witness-nonstandard", true);
 
-        int64_t nSigOpsCost = GetTransactionSigOpCost(tx, view, STANDARD_SCRIPT_VERIFY_FLAGS);
+        // Counted before activation too: the entry keeps this cost across it and a reorg.
+        int64_t nSigOpsCost = GetTransactionSigOpCost(tx, view, STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSIGPQ);
 
         CAmount nValueOut = tx.GetValueOut();
         CAmount nFees = nValueIn-nValueOut;
@@ -1049,6 +1069,9 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         // activation height is consensus and is not a knob that flag is
         // allowed to turn off.
         scriptVerifyFlags |= uapMintFlags;
+        if (pqEnabled) {
+            scriptVerifyFlags |= CheckSigPQFlags(Params());
+        }
 
         // Check against previous transactions
         // This is done last to help prevent CPU exhaustion denial-of-service attacks.
@@ -1752,6 +1775,15 @@ bool CheckInputs(const CTransaction& tx, CValidationState &state, const CCoinsVi
         if (fScriptChecks) {
             // One snapshot shared by all of this transaction's checks.
             const std::shared_ptr<const CPrevoutSnapshot> prevouts = std::make_shared<const CPrevoutSnapshot>(tx, inputs);
+            // The post-quantum digest commits to every spent output, so they are gathered once
+            // here, ahead of any check handed to the script threads.
+            if ((flags & SCRIPT_VERIFY_CHECKSIGPQ) && !txdata.m_pq_ready) {
+                std::vector<CTxOut> spent;
+                spent.reserve(tx.vin.size());
+                for (const CTxIn& txin : tx.vin)
+                    spent.push_back(inputs.GetOutputFor(txin));
+                txdata.InitPQ(tx, std::move(spent));
+            }
             for (unsigned int i = 0; i < tx.vin.size(); i++) {
                 const COutPoint &prevout = tx.vin[i].prevout;
                 const CCoins* coins = inputs.AccessCoins(prevout.hash);
@@ -2227,6 +2259,10 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     if (IsWitnessEnabled(pindex->pprev, consensus)) {
         flags |= SCRIPT_VERIFY_WITNESS;
         flags |= SCRIPT_VERIFY_NULLDUMMY;
+    }
+
+    if (IsCheckSigPQEnabled(pindex->pprev, chainparams)) {
+        flags |= CheckSigPQFlags(chainparams);
     }
 
     int64_t nTime2 = GetTimeMicros(); nTimeForks += nTime2 - nTime1;
@@ -3739,6 +3775,12 @@ static bool IsSuperMajority(int minVersion, const CBlockIndex* pstart, unsigned 
         pstart = pstart->pprev;
     }
     return (nFound >= nRequired);
+}
+
+bool IsCheckSigPQEnabled(const CBlockIndex* pindexPrev, const CChainParams& chainparams)
+{
+    const int nHeight = pindexPrev == NULL ? 0 : pindexPrev->nHeight + 1;
+    return nHeight >= chainparams.GetConsensus(0).nCheckSigPQHeight;
 }
 
 bool ProcessNewBlock(const CChainParams& chainparams, const std::shared_ptr<const CBlock> pblock, bool fForceProcessing, bool *fNewBlock)

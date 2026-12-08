@@ -111,6 +111,16 @@ const char* ScriptErrorString(const ScriptError serror)
             return "UAP multiplier is out of range";
         case SCRIPT_ERR_UAP_VIRTUAL_BALANCE_BOUND:
             return "UAP virtual balance exceeds the maximum";
+        case SCRIPT_ERR_PQ_COMMITMENT:
+            return "Empty key commitment";
+        case SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PQ:
+            return "Key commitment reserved for soft-fork upgrades";
+        case SCRIPT_ERR_PQ_ENCODING:
+            return "Key or signature pushes have the wrong sizes";
+        case SCRIPT_ERR_PQ_PUBKEY:
+            return "Public key does not match its commitment";
+        case SCRIPT_ERR_PQ_SIG:
+            return "Post-quantum signature check failed";
         case SCRIPT_ERR_UNKNOWN_ERROR:
         case SCRIPT_ERR_ERROR_COUNT:
         default: break;

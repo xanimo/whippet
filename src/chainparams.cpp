@@ -441,6 +441,21 @@ private:
     Consensus::Params driftCapConsensus; //!< extra row for -timingdriftcapheight
     Consensus::Params easingConsensus; //!< extra row for -timingeasingheight
 public:
+    void UpdateCheckSigPQFalcon(bool fFalcon)
+    {
+        consensus.fCheckSigPQFalcon = fFalcon;
+    }
+
+    void UpdateCheckSigPQShrincs(bool fShrincs)
+    {
+        consensus.fCheckSigPQShrincs = fShrincs;
+    }
+
+    void UpdateCheckSigPQHeight(int nHeight)
+    {
+        consensus.nCheckSigPQHeight = nHeight;
+    }
+
     CRegTestParams() {
         strNetworkID = "regtest";
         consensus.nSubsidyHalvingInterval = 150;
@@ -483,6 +498,9 @@ public:
         consensus.nAuxpowChainId = 0x0062; // 98 - Josh Wise!
         consensus.fStrictChainId = true;
         consensus.fAllowLegacyBlocks = true;
+        consensus.nCheckSigPQHeight = 0; // from genesis, as UAPMintHeight is; -checksigpqheight moves it
+        consensus.fCheckSigPQFalcon = true;
+        consensus.fCheckSigPQShrincs = true;
 
         // Whippet parameters
         consensus.fSimplifiedRewards = true;
@@ -724,4 +742,19 @@ void UpdateRegtestUAPMintHeight(int nHeight)
 void UpdateRegtestChainIdFixHeight(int nHeight)
 {
     regTestParams.UpdateChainIdFixHeight(nHeight);
+}
+
+void UpdateRegtestCheckSigPQHeight(int nHeight)
+{
+    regTestParams.UpdateCheckSigPQHeight(nHeight);
+}
+
+void UpdateRegtestCheckSigPQFalcon(bool fFalcon)
+{
+    regTestParams.UpdateCheckSigPQFalcon(fFalcon);
+}
+
+void UpdateRegtestCheckSigPQShrincs(bool fShrincs)
+{
+    regTestParams.UpdateCheckSigPQShrincs(fShrincs);
 }

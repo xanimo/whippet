@@ -21,6 +21,32 @@
 // Maximum number of bytes pushable to the stack
 static const unsigned int MAX_SCRIPT_ELEMENT_SIZE = 520;
 
+// OP_CHECKSIGPQVERIFY: algorithm byte, and the one key and signature size it takes
+static const unsigned char PQ_ALG_FALCON512 = 0x01;
+static const unsigned int PQ_FALCON512_PUBKEY_SIZE = 897;
+static const unsigned int PQ_FALCON512_SIG_SIZE = 666;
+static const unsigned char PQ_ALG_SPHINCS128S = 0x02;
+static const unsigned int PQ_SPHINCS128S_PUBKEY_SIZE = 32;
+static const unsigned int PQ_SPHINCS128S_SIG_SIZE = 7856;
+static const unsigned char PQ_ALG_MLDSA44 = 0x03;
+static const unsigned int PQ_MLDSA44_PUBKEY_SIZE = 1312;
+static const unsigned int PQ_MLDSA44_SIG_SIZE = 2420;
+// SHRINCS, after a draft: its signatures are 548 to 5777 bytes, and their first byte says which.
+// They take the pushes the longest needs, and the pushes a shorter one leaves over are empty.
+static const unsigned char PQ_ALG_SHRINCS = 0x04;
+static const unsigned int PQ_SHRINCS_PUBKEY_SIZE = 48;
+static const unsigned int PQ_SHRINCS_SIG_SIZE_MAX = 5777;
+// The context string of FIPS 204 and 205 that the signatures are made under. Falcon-512 has none
+// and signs 0x00, the length, the string and the digest, which is the framing those two use.
+static const std::string PQ_SIG_CONTEXT = "dogecoin-checksigpq-v1";
+// An SLH-DSA-SHA2-128s verify costs about 20 secp256k1 verifies, so the check counts as that many
+// sigops unless the push just before it is a Falcon-512 commitment, which costs about one, or an
+// ML-DSA-44 commitment, which costs about three.
+static const unsigned int PQ_SPHINCS128S_SIGOPS = 20;
+static const unsigned int PQ_MLDSA44_SIGOPS = 3;
+// A SHRINCS key can always sign with SLH-DSA over 5 layers, which costs about 14.
+static const unsigned int PQ_SHRINCS_SIGOPS = 14;
+
 // Maximum number of non-push operations per script
 static const int MAX_OPS_PER_SCRIPT = 201;
 
@@ -179,7 +205,8 @@ enum opcodetype
     OP_MINT_TRANSFER = 0xba,
 
     // still expansion
-    OP_NOP9 = 0xb8,
+    OP_CHECKSIGPQVERIFY = 0xb8,
+    OP_NOP9 = OP_CHECKSIGPQVERIFY,
     OP_NOP10 = 0xb9,
 
 
@@ -616,13 +643,13 @@ public:
      * counted more accurately, assuming they are of the form
      *  ... OP_N CHECKMULTISIG ...
      */
-    unsigned int GetSigOpCount(bool fAccurate) const;
+    unsigned int GetSigOpCount(bool fAccurate, bool fCountPQ = false) const;
 
     /**
      * Accurately count sigOps, including sigOps in
      * pay-to-script-hash transactions:
      */
-    unsigned int GetSigOpCount(const CScript& scriptSig) const;
+    unsigned int GetSigOpCount(const CScript& scriptSig, bool fCountPQ = false) const;
 
     bool IsPayToScriptHash() const;
     bool IsPayToWitnessScriptHash() const;

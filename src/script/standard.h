@@ -65,6 +65,7 @@ enum txnouttype
     TX_OP_MINT,
     // UAP asset transfer
     TX_OP_TRANSFER,
+    TX_PQ, // the script GetScriptForPQ makes, in the output itself
 };
 
 class CNoDestination {
@@ -92,5 +93,8 @@ CScript GetScriptForDestination(const CTxDestination& dest);
 CScript GetScriptForRawPubKey(const CPubKey& pubkey);
 CScript GetScriptForMultisig(int nRequired, const std::vector<CPubKey>& keys);
 CScript GetScriptForWitness(const CScript& redeemscript);
+/** The redeem script that locks to a post-quantum key: its commitment, OP_CHECKSIGPQVERIFY, the
+ *  drops for the items the check leaves, and OP_1. Empty for a commitment that names no algorithm. */
+CScript GetScriptForPQ(const std::vector<unsigned char>& vchCommit);
 
 #endif // BITCOIN_SCRIPT_STANDARD_H

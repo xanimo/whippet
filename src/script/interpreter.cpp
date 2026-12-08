@@ -6,9 +6,13 @@
 #include "interpreter.h"
 
 #include "primitives/transaction.h"
+#include "crypto/falcon.h"
 #include "crypto/ripemd160.h"
+#include "crypto/mldsa.h"
+#include "crypto/sphincs.h"
 #include "crypto/sha1.h"
 #include "crypto/sha256.h"
+#include "crypto/shrincs.h"
 #include "pubkey.h"
 #include "script/script.h"
 #include "uint256.h"
@@ -577,10 +581,89 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
                 }
 
                 case OP_NOP1: case OP_NOP4: case OP_NOP5:
-                case OP_NOP9: case OP_NOP10:
+                case OP_NOP10:
                 {
                     if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS)
                         return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_NOPS);
+                }
+                break;
+
+                case OP_CHECKSIGPQVERIFY:
+                {
+                    if (!(flags & SCRIPT_VERIFY_CHECKSIGPQ)) {
+                        // not enabled; treat as a NOP9
+                        if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS)
+                            return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_NOPS);
+                        break;
+                    }
+
+                    // (sig.. pk.. commitment -- sig.. pk.. commitment)
+                    // The stack is left as it was, as with any redefined NOP.
+                    if (stack.size() < 1)
+                        return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
+
+                    // commitment is the algorithm byte then SHA256 of the key
+                    const valtype& vchCommit = stacktop(-1);
+                    size_t nPubKeySize, nSigSize;
+                    bool fShrincs = false;
+                    if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_FALCON512 && (flags & SCRIPT_VERIFY_CHECKSIGPQ_FALCON)) {
+                        nPubKeySize = PQ_FALCON512_PUBKEY_SIZE;
+                        nSigSize = PQ_FALCON512_SIG_SIZE + 1;
+                    } else if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_SPHINCS128S) {
+                        nPubKeySize = PQ_SPHINCS128S_PUBKEY_SIZE;
+                        nSigSize = PQ_SPHINCS128S_SIG_SIZE + 1;
+                    } else if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_MLDSA44) {
+                        nPubKeySize = PQ_MLDSA44_PUBKEY_SIZE;
+                        nSigSize = PQ_MLDSA44_SIG_SIZE + 1;
+                    } else if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_SHRINCS && (flags & SCRIPT_VERIFY_CHECKSIGPQ_SHRINCS)) {
+                        nPubKeySize = PQ_SHRINCS_PUBKEY_SIZE;
+                        nSigSize = PQ_SHRINCS_SIG_SIZE_MAX + 1;
+                        fShrincs = true;
+                    } else {
+                        if (vchCommit.empty())
+                            return set_error(serror, SCRIPT_ERR_PQ_COMMITMENT);
+                        // Any other commitment passes, so a soft fork can give it a meaning.
+                        if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ)
+                            return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PQ);
+                        break;
+                    }
+
+                    // Key and signature are each cut into full pushes and one
+                    // remainder, so the bytes cannot be redistributed.
+                    const size_t nPubKeyItems = (nPubKeySize + MAX_SCRIPT_ELEMENT_SIZE - 1) / MAX_SCRIPT_ELEMENT_SIZE;
+                    const size_t nSigItems = (nSigSize + MAX_SCRIPT_ELEMENT_SIZE - 1) / MAX_SCRIPT_ELEMENT_SIZE;
+                    if (stack.size() < 1 + nPubKeyItems + nSigItems)
+                        return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
+                    if (fShrincs) {
+                        // The first byte fixes the length. Past it the pushes must be empty.
+                        const valtype& vchFirst = stacktop(-(int)(1 + nPubKeyItems + nSigItems));
+                        if (vchFirst.empty())
+                            return set_error(serror, SCRIPT_ERR_PQ_ENCODING);
+                        nSigSize = ShrincsSignatureSize(vchFirst[0]) + 1;
+                    }
+
+                    valtype vchPubKey, vchSig;
+                    for (size_t i = 0; i < nPubKeyItems; i++) {
+                        const valtype& vch = stacktop(-(int)(1 + nPubKeyItems - i));
+                        if (vch.size() != std::min((size_t)MAX_SCRIPT_ELEMENT_SIZE, nPubKeySize - vchPubKey.size()))
+                            return set_error(serror, SCRIPT_ERR_PQ_ENCODING);
+                        vchPubKey.insert(vchPubKey.end(), vch.begin(), vch.end());
+                    }
+                    for (size_t i = 0; i < nSigItems; i++) {
+                        const valtype& vch = stacktop(-(int)(1 + nPubKeyItems + nSigItems - i));
+                        if (vch.size() != std::min((size_t)MAX_SCRIPT_ELEMENT_SIZE, nSigSize - vchSig.size()))
+                            return set_error(serror, SCRIPT_ERR_PQ_ENCODING);
+                        vchSig.insert(vchSig.end(), vch.begin(), vch.end());
+                    }
+
+                    unsigned char hashPubKey[CSHA256::OUTPUT_SIZE];
+                    CSHA256().Write(vchPubKey.data(), vchPubKey.size()).Finalize(hashPubKey);
+                    if (memcmp(hashPubKey, &vchCommit[1], sizeof(hashPubKey)) != 0)
+                        return set_error(serror, SCRIPT_ERR_PQ_PUBKEY);
+
+                    CScript scriptCode(pbegincodehash, pend);
+                    if (!checker.CheckPQSig(vchCommit[0], vchSig, vchPubKey, scriptCode))
+                        return set_error(serror, SCRIPT_ERR_PQ_SIG);
                 }
                 break;
 
@@ -1542,11 +1625,89 @@ uint256 GetOutputsHash(const CTransaction& txTo) {
 
 } // anon namespace
 
-PrecomputedTransactionData::PrecomputedTransactionData(const CTransaction& txTo)
+PrecomputedTransactionData::PrecomputedTransactionData(const CTransaction& txTo) : m_pq_ready(false)
 {
     hashPrevouts = GetPrevoutHash(txTo);
     hashSequence = GetSequenceHash(txTo);
     hashOutputs = GetOutputsHash(txTo);
+}
+
+namespace {
+/** Serialises into a single SHA256 */
+class CSHA256Writer
+{
+    CSHA256 ctx;
+public:
+    int GetType() const { return SER_GETHASH; }
+    int GetVersion() const { return 0; }
+    void write(const char* pch, size_t size) { ctx.Write((const unsigned char*)pch, size); }
+    template <typename T> CSHA256Writer& operator<<(const T& obj) { ::Serialize(*this, obj); return *this; }
+    /** Starts as a BIP340 tagged hash: SHA256(tag) twice */
+    void Tag(const std::string& tag)
+    {
+        unsigned char taghash[CSHA256::OUTPUT_SIZE];
+        CSHA256().Write((const unsigned char*)tag.data(), tag.size()).Finalize(taghash);
+        ctx.Write(taghash, sizeof(taghash)).Write(taghash, sizeof(taghash));
+    }
+    uint256 Get() { uint256 r; ctx.Finalize(r.begin()); return r; }
+};
+} // namespace
+
+void PrecomputedTransactionData::InitPQ(const CTransaction& txTo, std::vector<CTxOut>&& spent_outputs)
+{
+    assert(spent_outputs.size() == txTo.vin.size());
+    m_spent_outputs = std::move(spent_outputs);
+    CSHA256Writer prevouts, amounts, spks, sequences, outputs;
+    for (size_t n = 0; n < txTo.vin.size(); n++) {
+        prevouts << txTo.vin[n].prevout;
+        amounts << m_spent_outputs[n].nValue;
+        spks << static_cast<const CScriptBase&>(m_spent_outputs[n].scriptPubKey);
+        sequences << txTo.vin[n].nSequence;
+    }
+    for (const CTxOut& out : txTo.vout)
+        outputs << out;
+    m_prevouts_single = prevouts.Get();
+    m_amounts_single = amounts.Get();
+    m_spks_single = spks.Get();
+    m_sequences_single = sequences.Get();
+    m_outputs_single = outputs.Get();
+    m_pq_ready = true;
+}
+
+bool PQSignatureHash(uint256& hash_out, const CScript& scriptCode, const CTransaction& txTo, unsigned int nIn, int nHashType, const PrecomputedTransactionData& cache)
+{
+    assert(cache.m_pq_ready && nIn < txTo.vin.size());
+    const int nOutputType = nHashType & 0x03;
+    const bool fAnyoneCanPay = (nHashType & SIGHASH_ANYONECANPAY) != 0;
+    if ((nHashType & ~(0x03 | SIGHASH_ANYONECANPAY)) != 0 || nOutputType == 0)
+        return false;
+
+    CSHA256Writer ss;
+    ss.Tag("DogecoinPQSighash");
+    ss << (unsigned char)0x00; // epoch
+    ss << (unsigned char)nHashType << txTo.nVersion << txTo.nLockTime;
+    if (!fAnyoneCanPay)
+        ss << cache.m_prevouts_single << cache.m_amounts_single << cache.m_spks_single << cache.m_sequences_single;
+    if (nOutputType == SIGHASH_ALL)
+        ss << cache.m_outputs_single;
+    ss << (unsigned char)0x00; // spend type: nothing appended
+    if (fAnyoneCanPay)
+        ss << txTo.vin[nIn].prevout << cache.m_spent_outputs[nIn] << txTo.vin[nIn].nSequence;
+    else
+        ss << (uint32_t)nIn;
+    if (nOutputType == SIGHASH_SINGLE) {
+        if (nIn >= txTo.vout.size())
+            return false;
+        CSHA256Writer single;
+        single << txTo.vout[nIn];
+        ss << single.Get();
+    }
+    // the script code, from the last OP_CODESEPARATOR, in place of BIP342's leaf hash
+    CSHA256Writer code;
+    code << static_cast<const CScriptBase&>(scriptCode);
+    ss << code.Get();
+    hash_out = ss.Get();
+    return true;
 }
 
 uint256 SignatureHash(const CScript& scriptCode, const CTransaction& txTo, unsigned int nIn, int nHashType, const CAmount& amount, SigVersion sigversion, const PrecomputedTransactionData* cache)
@@ -1643,6 +1804,65 @@ bool TransactionSignatureChecker::CheckSig(const vector<unsigned char>& vchSigIn
         return false;
 
     return true;
+}
+
+std::vector<unsigned char> PQFalconMessage(const uint256& sighash)
+{
+    std::vector<unsigned char> msg;
+    msg.push_back(0);
+    msg.push_back((unsigned char)PQ_SIG_CONTEXT.size());
+    msg.insert(msg.end(), PQ_SIG_CONTEXT.begin(), PQ_SIG_CONTEXT.end());
+    msg.insert(msg.end(), sighash.begin(), sighash.end());
+    return msg;
+}
+
+bool TransactionSignatureChecker::CheckPQSig(unsigned char alg, const vector<unsigned char>& vchSigIn, const vector<unsigned char>& vchPubKey, const CScript& scriptCode) const
+{
+    size_t nPubKeySize, nSigSize;
+    if (alg == PQ_ALG_FALCON512) {
+        // Padded form only: the verifier also takes the unpadded encoding of the same signature.
+        nPubKeySize = PQ_FALCON512_PUBKEY_SIZE;
+        nSigSize = PQ_FALCON512_SIG_SIZE;
+    } else if (alg == PQ_ALG_SPHINCS128S) {
+        nPubKeySize = PQ_SPHINCS128S_PUBKEY_SIZE;
+        nSigSize = PQ_SPHINCS128S_SIG_SIZE;
+    } else if (alg == PQ_ALG_MLDSA44) {
+        nPubKeySize = PQ_MLDSA44_PUBKEY_SIZE;
+        nSigSize = PQ_MLDSA44_SIG_SIZE;
+    } else if (alg == PQ_ALG_SHRINCS) {
+        if (vchSigIn.empty())
+            return false;
+        nPubKeySize = PQ_SHRINCS_PUBKEY_SIZE;
+        nSigSize = ShrincsSignatureSize(vchSigIn[0]);
+    } else {
+        return false;
+    }
+    if (vchPubKey.size() != nPubKeySize || vchSigIn.size() != nSigSize + 1)
+        return false;
+
+    // Every spent output is committed to, so a checker made without them cannot check
+    if (txdata == NULL || !txdata->m_pq_ready)
+        return false;
+    uint256 sighash;
+    if (!PQSignatureHash(sighash, scriptCode, *txTo, nIn, vchSigIn.back(), *txdata))
+        return false;
+
+    return VerifyPQSignature(alg, vchSigIn, vchPubKey, sighash);
+}
+
+bool TransactionSignatureChecker::VerifyPQSignature(unsigned char alg, const vector<unsigned char>& vchSig, const vector<unsigned char>& vchPubKey, const uint256& sighash) const
+{
+    const size_t nSigSize = vchSig.size() - 1;
+    const unsigned char* ctx = (const unsigned char*)PQ_SIG_CONTEXT.data();
+    if (alg == PQ_ALG_FALCON512) {
+        const std::vector<unsigned char> msg = PQFalconMessage(sighash);
+        return CFalcon512Verify(vchPubKey.data(), msg.data(), msg.size(), vchSig.data(), nSigSize);
+    }
+    if (alg == PQ_ALG_SHRINCS)
+        return ShrincsVerify(vchPubKey.data(), vchPubKey.size(), sighash.begin(), 32, ctx, PQ_SIG_CONTEXT.size(), vchSig.data(), nSigSize);
+    if (alg == PQ_ALG_MLDSA44)
+        return CMLDSA44Verify(vchPubKey.data(), sighash.begin(), 32, vchSig.data(), nSigSize, ctx, PQ_SIG_CONTEXT.size());
+    return CSphincsVerify(vchPubKey.data(), sighash.begin(), 32, ctx, PQ_SIG_CONTEXT.size(), vchSig.data(), nSigSize);
 }
 
 bool TransactionSignatureChecker::CheckLockTime(const CScriptNum& nLockTime) const

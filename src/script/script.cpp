@@ -159,19 +159,32 @@ const char* GetOpName(opcodetype opcode)
     }
 }
 
-unsigned int CScript::GetSigOpCount(bool fAccurate) const
+unsigned int CScript::GetSigOpCount(bool fAccurate, bool fCountPQ) const
 {
     unsigned int n = 0;
     const_iterator pc = begin();
     opcodetype lastOpcode = OP_INVALIDOPCODE;
+    std::vector<unsigned char> data, lastData;
     while (pc < end())
     {
         opcodetype opcode;
-        if (!GetOp(pc, opcode))
+        if (!GetOp(pc, opcode, data))
             break;
         if (opcode == OP_CHECKSIG || opcode == OP_CHECKSIGVERIFY ||
             opcode == OP_MINT || opcode == OP_MINT_TRANSFER)
             n++;
+        else if (fCountPQ && opcode == OP_CHECKSIGPQVERIFY) {
+            // the push just before is what the check reads as its commitment
+            const bool fCommit = lastOpcode <= OP_PUSHDATA4 && lastData.size() == 33;
+            if (fCommit && lastData[0] == PQ_ALG_FALCON512)
+                n += 1;
+            else if (fCommit && lastData[0] == PQ_ALG_MLDSA44)
+                n += PQ_MLDSA44_SIGOPS;
+            else if (fCommit && lastData[0] == PQ_ALG_SHRINCS)
+                n += PQ_SHRINCS_SIGOPS;
+            else
+                n += PQ_SPHINCS128S_SIGOPS;
+        }
         else if (opcode == OP_CHECKMULTISIG || opcode == OP_CHECKMULTISIGVERIFY)
         {
             if (fAccurate && lastOpcode >= OP_1 && lastOpcode <= OP_16)
@@ -180,14 +193,15 @@ unsigned int CScript::GetSigOpCount(bool fAccurate) const
                 n += MAX_PUBKEYS_PER_MULTISIG;
         }
         lastOpcode = opcode;
+        lastData.swap(data);
     }
     return n;
 }
 
-unsigned int CScript::GetSigOpCount(const CScript& scriptSig) const
+unsigned int CScript::GetSigOpCount(const CScript& scriptSig, bool fCountPQ) const
 {
     if (!IsPayToScriptHash())
-        return GetSigOpCount(true);
+        return GetSigOpCount(true, fCountPQ);
 
     // This is a pay-to-script-hash scriptPubKey;
     // get the last item that the scriptSig
@@ -205,7 +219,7 @@ unsigned int CScript::GetSigOpCount(const CScript& scriptSig) const
 
     /// ... and return its opcount:
     CScript subscript(data.begin(), data.end());
-    return subscript.GetSigOpCount(true);
+    return subscript.GetSigOpCount(true, fCountPQ);
 }
 
 bool CScript::IsPayToScriptHash() const

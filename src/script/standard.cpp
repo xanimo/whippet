@@ -35,6 +35,7 @@ const char* GetTxnOutputType(txnouttype t)
     case TX_WITNESS_V0_SCRIPTHASH: return "witness_v0_scripthash";
     case TX_OP_MINT: return "op_mint";
     case TX_OP_TRANSFER: return "op_mint_transfer";
+    case TX_PQ: return "pq";
     }
     return NULL;
 }
@@ -102,6 +103,17 @@ bool Solver(const CScript& scriptPubKey, txnouttype& typeRet, vector<vector<unsi
         vector<unsigned char> hashBytes(scriptPubKey.begin()+2, scriptPubKey.begin()+22);
         vSolutionsRet.push_back(hashBytes);
         return true;
+    }
+
+    // A post-quantum output with no hash around it: the commitment binds the key by SHA256.
+    if (scriptPubKey.size() > 34 && scriptPubKey[0] == 33) {
+        const std::vector<unsigned char> vchCommit(scriptPubKey.begin() + 1, scriptPubKey.begin() + 34);
+        const CScript script = GetScriptForPQ(vchCommit);
+        if (!script.empty() && script == scriptPubKey) {
+            typeRet = TX_PQ;
+            vSolutionsRet.push_back(vchCommit);
+            return true;
+        }
     }
 
     int witnessversion;
@@ -358,4 +370,33 @@ CScript GetScriptForWitness(const CScript& redeemscript)
     CSHA256().Write(&redeemscript[0], redeemscript.size()).Finalize(hash.begin());
     ret << OP_0 << ToByteVector(hash);
     return ret;
+}
+
+CScript GetScriptForPQ(const std::vector<unsigned char>& vchCommit)
+{
+    size_t nPubKeySize, nSigSize;
+    if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_FALCON512) {
+        nPubKeySize = PQ_FALCON512_PUBKEY_SIZE;
+        nSigSize = PQ_FALCON512_SIG_SIZE;
+    } else if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_SPHINCS128S) {
+        nPubKeySize = PQ_SPHINCS128S_PUBKEY_SIZE;
+        nSigSize = PQ_SPHINCS128S_SIG_SIZE;
+    } else if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_MLDSA44) {
+        nPubKeySize = PQ_MLDSA44_PUBKEY_SIZE;
+        nSigSize = PQ_MLDSA44_SIG_SIZE;
+    } else if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_SHRINCS) {
+        nPubKeySize = PQ_SHRINCS_PUBKEY_SIZE;
+        nSigSize = PQ_SHRINCS_SIG_SIZE_MAX;
+    } else {
+        return CScript();
+    }
+    // the commitment, the key cut into pushes, and the signature with its hash type cut into pushes
+    size_t nItems = 1 + (nPubKeySize + MAX_SCRIPT_ELEMENT_SIZE - 1) / MAX_SCRIPT_ELEMENT_SIZE
+                      + (nSigSize + 1 + MAX_SCRIPT_ELEMENT_SIZE - 1) / MAX_SCRIPT_ELEMENT_SIZE;
+    CScript script = CScript() << vchCommit << OP_CHECKSIGPQVERIFY;
+    for (; nItems >= 2; nItems -= 2)
+        script << OP_2DROP;
+    if (nItems)
+        script << OP_DROP;
+    return script << OP_1;
 }

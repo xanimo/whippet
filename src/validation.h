@@ -369,7 +369,10 @@ int VersionBitsTipStateSinceHeight(const Consensus::Params& params, Consensus::D
  * @return number of sigops this transaction's outputs will produce when spent
  * @see CTransaction::FetchInputs
  */
-unsigned int GetLegacySigOpCount(const CTransaction& tx);
+/** Whether OP_CHECKSIGPQVERIFY is enforced in the block that follows pindexPrev */
+bool IsCheckSigPQEnabled(const CBlockIndex* pindexPrev, const CChainParams& chainparams);
+
+unsigned int GetLegacySigOpCount(const CTransaction& tx, bool fCountPQ = false);
 
 /**
  * Count ECDSA signature operations in pay-to-script-hash inputs.
@@ -378,7 +381,7 @@ unsigned int GetLegacySigOpCount(const CTransaction& tx);
  * @return maximum number of sigops required to validate this transaction's inputs
  * @see CTransaction::FetchInputs
  */
-unsigned int GetP2SHSigOpCount(const CTransaction& tx, const CCoinsViewCache& mapInputs);
+unsigned int GetP2SHSigOpCount(const CTransaction& tx, const CCoinsViewCache& mapInputs, bool fCountPQ = false);
 
 /**
  * Compute total signature operation cost of a transaction.
