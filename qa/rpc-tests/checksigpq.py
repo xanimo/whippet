@@ -16,11 +16,13 @@ class CheckSigPQTest(BitcoinTestFramework):
     def __init__(self):
         super().__init__()
         self.setup_clean_chain = True
-        self.num_nodes = 2
+        self.num_nodes = 3
 
     def setup_network(self, split=False):
-        self.nodes = start_nodes(self.num_nodes, self.options.tmpdir)
+        # the third node applies the standardness rules, which regtest leaves off
+        self.nodes = start_nodes(self.num_nodes, self.options.tmpdir, [[], [], ['-acceptnonstdtxn=0']])
         connect_nodes_bi(self.nodes, 0, 1)
+        connect_nodes_bi(self.nodes, 1, 2)
         self.is_network_split = False
         self.sync_all()
 
@@ -60,10 +62,15 @@ class CheckSigPQTest(BitcoinTestFramework):
         tx.vin[0].scriptSig = other.vin[0].scriptSig
         assert_raises_jsonrpc(-26, "Post-quantum signature check failed", node.sendrawtransaction, ToHex(tx))
 
-        # the signed spend relays and confirms on both nodes
-        spend = node.sendrawtransaction(signed)
+        # the redeem script form is not standard
         self.sync_all()
+        assert_raises_jsonrpc(-26, "bad-txns-nonstandard-inputs", self.nodes[2].sendrawtransaction, signed)
+
+        # the signed spend relays where standardness is off and confirms on every node
+        spend = node.sendrawtransaction(signed)
+        sync_mempools(self.nodes[:2])
         assert spend in self.nodes[1].getrawmempool()
+        assert spend not in self.nodes[2].getrawmempool()
         self.nodes[1].generate(1)
         self.sync_all()
         assert_equal(node.getrawtransaction(spend, 1)['confirmations'], 1)
@@ -121,9 +128,10 @@ class CheckSigPQTest(BitcoinTestFramework):
         tx.vin[0].scriptSig = bytes(CScript(pushes + [hex_str_to_bytes(key['scriptPubKey'])]))
         assert_raises_jsonrpc(-26, "", node.sendrawtransaction, ToHex(tx))
 
+        # the bare form relays where the standardness rules apply
         spend = node.sendrawtransaction(signed)
         self.sync_all()
-        assert spend in self.nodes[1].getrawmempool()
+        assert spend in self.nodes[2].getrawmempool()
         self.nodes[1].generate(1)
         self.sync_all()
         assert_equal(node.getrawtransaction(spend, 1)['confirmations'], 1)

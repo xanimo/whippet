@@ -735,6 +735,27 @@ BOOST_AUTO_TEST_CASE(standardness)
         other.vin[0].prevout = s.tx.vin[0].prevout;
     }
 
+    // the redeem script form is not standard to spend, under the scriptSig limit or over it
+    {
+        CMutableTransaction create;
+        create.nVersion = 1;
+        create.vin.resize(1);
+        create.vout.assign(1, CTxOut(COIN, GetScriptForDestination(CScriptID(s.redeemScript))));
+        create.vout.push_back(CTxOut(COIN, s.redeemScript));
+        CCoinsView dummy;
+        CCoinsViewCache coins(&dummy);
+        coins.ModifyCoins(create.GetHash())->FromTx(create, 0);
+        CMutableTransaction spend(s.tx);
+        spend.vin[0].prevout = COutPoint(create.GetHash(), 0);
+        BOOST_CHECK(spend.vin[0].scriptSig.size() <= 1650);
+        BOOST_CHECK(!AreInputsStandard(CTransaction(spend), coins));
+        spend.vin[0].prevout.n = 1;
+        BOOST_CHECK(AreInputsStandard(CTransaction(spend), coins));
+        spend.vin[0].prevout.n = 0;
+        spend.vin[0].scriptSig = CScript() << valtype(520, 0) << valtype(520, 0) << valtype(520, 0) << valtype(520, 0) << valtype(s.redeemScript.begin(), s.redeemScript.end());
+        BOOST_CHECK(!AreInputsStandard(CTransaction(spend), coins));
+    }
+
     // the redeem script matches the template whole, not by its opening bytes
     BOOST_CHECK(s.redeemScript == GetScriptForPQ(valtype(s.redeemScript.begin() + 1, s.redeemScript.begin() + 34)));
     CScript extended = CScript(s.redeemScript) << OP_NOP;
