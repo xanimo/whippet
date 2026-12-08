@@ -73,7 +73,13 @@ JSON_TEST_FILES = \
   test/data/tx_valid.json \
   test/data/sighash.json \
   test/data/uap_script_vectors.json \
-  test/data/uap_origin_vectors.json
+  test/data/uap_origin_vectors.json \
+  test/data/falcon512_kat.json \
+  test/data/shrincs.json \
+  test/data/shrincs_sign.json \
+  test/data/slhdsa_sha2_128s.json \
+  test/data/mldsa44.json \
+  test/data/slhdsa_sha2_128s_siggen.json
 
 RAW_TEST_FILES =
 
@@ -106,6 +112,14 @@ BITCOIN_TESTS =\
   test/cuckoocache_tests.cpp \
   test/DoS_tests.cpp \
   test/whippet_tests.cpp \
+  test/falcon_tests.cpp \
+  test/falcon512_fft_tests.cpp \
+  test/falcon512_fpr_tests.cpp \
+  test/falcon512_ntru_tests.cpp \
+  test/sphincs_tests.cpp \
+  test/mldsa_tests.cpp \
+  test/pqverify_tests.cpp \
+  test/pqsign_tests.cpp \
   test/getarg_tests.cpp \
   test/hash_tests.cpp \
   test/key_tests.cpp \
@@ -134,6 +148,7 @@ BITCOIN_TESTS =\
   test/scriptnum_tests.cpp \
   test/scrypt_tests.cpp \
   test/serialize_tests.cpp \
+  test/shrincs_tests.cpp \
   test/sighash_tests.cpp \
   test/sigopcount_tests.cpp \
   test/skiplist_tests.cpp \

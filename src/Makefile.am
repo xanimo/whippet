@@ -280,7 +280,25 @@ crypto_libwhippet_crypto_a_SOURCES = \
   crypto/sha256.cpp \
   crypto/sha256.h \
   crypto/sha512.cpp \
-  crypto/sha512.h
+  crypto/sha512.h \
+  crypto/falcon.h \
+  crypto/falcon512_fft.cpp \
+  crypto/falcon512_fft.h \
+  crypto/falcon512_fpr.cpp \
+  crypto/falcon512_fpr.h \
+  crypto/falcon512_ntru.cpp \
+  crypto/falcon512_ntru.h \
+  crypto/falcon512.cpp \
+  crypto/falcon512.h \
+  crypto/mldsa44.cpp \
+  crypto/mldsa44.h \
+  crypto/slhdsa_sha2_128s.cpp \
+  crypto/slhdsa_sha2_128s.h \
+  crypto/shake.cpp \
+  crypto/shake.h \
+  crypto/shrincs.cpp \
+  crypto/pqrandom.h \
+  crypto/shrincs.h
 
 # only include SSE2 scrypt sources if USE_SCRYPT_SSE2 is defined
 if USE_SCRYPT_SSE2
@@ -364,6 +382,7 @@ libwhippet_util_a_SOURCES = \
   compat/glibcxx_sanity.cpp \
   compat/strnlen.cpp \
   fs.cpp \
+  pqrandom.cpp \
   random.cpp \
   rpc/protocol.cpp \
   support/cleanse.cpp \
