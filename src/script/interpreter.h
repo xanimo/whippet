@@ -112,7 +112,26 @@ enum
     // undefined, same as SCRIPT_ERR_BAD_OPCODE).
     //
     SCRIPT_VERIFY_UAP_MINT = (1U << 16),
+
+    // Evaluate OP_NOP9 as OP_CHECKSIGPQVERIFY
+    //
+    SCRIPT_VERIFY_CHECKSIGPQ = (1U << 17),
+
+    // Accept a Falcon-512 commitment in OP_CHECKSIGPQVERIFY, not only SLH-DSA
+    //
+    SCRIPT_VERIFY_CHECKSIGPQ_FALCON = (1U << 18),
+
+    // Fail OP_CHECKSIGPQVERIFY on a commitment whose algorithm is not known or not accepted
+    //
+    SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ = (1U << 19),
+
+    // Accept a SHRINCS commitment in OP_CHECKSIGPQVERIFY
+    //
+    SCRIPT_VERIFY_CHECKSIGPQ_SHRINCS = (1U << 20),
 };
+
+/** What a Falcon-512 key signs for OP_CHECKSIGPQVERIFY: the digest framed with PQ_SIG_CONTEXT */
+std::vector<unsigned char> PQFalconMessage(const uint256& sighash);
 
 bool CheckSignatureEncoding(const std::vector<unsigned char> &vchSig, unsigned int flags, ScriptError* serror);
 
@@ -120,7 +139,16 @@ struct PrecomputedTransactionData
 {
     uint256 hashPrevouts, hashSequence, hashOutputs;
 
+    // For the post-quantum digest: the output each input spends, and single SHA256 hashes over
+    // them and over the transaction, as BIP341 takes them. Set only where OP_CHECKSIGPQVERIFY
+    // is enforced, since it needs the coins.
+    bool m_pq_ready;
+    std::vector<CTxOut> m_spent_outputs;
+    uint256 m_prevouts_single, m_amounts_single, m_spks_single, m_sequences_single, m_outputs_single;
+
     PrecomputedTransactionData(const CTransaction& tx);
+    /** One spent output per input, in input order */
+    void InitPQ(const CTransaction& tx, std::vector<CTxOut>&& spent_outputs);
 };
 
 enum SigVersion
@@ -142,6 +170,13 @@ uint256 SignatureHash(const CScript &scriptCode, const CTransaction& txTo, unsig
  * disagree about which lineage a position belongs to.
  */
 std::vector<unsigned char> UapOriginFromOutpoint(const COutPoint& outpoint);
+
+/**
+ * The digest OP_CHECKSIGPQVERIFY signs, after BIP341's: it commits to every spent amount and
+ * scriptPubKey as well as to the script code. False for an undefined hash type, or for
+ * SIGHASH_SINGLE without a matching output.
+ */
+bool PQSignatureHash(uint256& hash_out, const CScript& scriptCode, const CTransaction& txTo, unsigned int nIn, int nHashType, const PrecomputedTransactionData& cache);
 
 class BaseSignatureChecker
 {
@@ -167,6 +202,7 @@ public:
     // which would silently shrink a lineage's input total and reject a valid
     // merge, or worse, admit an invalid one.
     virtual bool GetInputAmount(unsigned int nIndex, CAmount& amountOut) const { return false; }
+    virtual bool CheckPQSig(unsigned char alg, const std::vector<unsigned char>& vchSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode) const { return false; }
     virtual ~BaseSignatureChecker() {}
 };
 
@@ -184,11 +220,14 @@ public:
 
 protected:
     virtual bool VerifySignature(const std::vector<unsigned char>& vchSig, const CPubKey& vchPubKey, const uint256& sighash) const;
+    /** vchSig is a signature of the algorithm's size, followed by the hash type byte */
+    virtual bool VerifyPQSignature(unsigned char alg, const std::vector<unsigned char>& vchSig, const std::vector<unsigned char>& vchPubKey, const uint256& sighash) const;
 
 public:
     TransactionSignatureChecker(const CTransaction* txToIn, unsigned int nInIn, const CAmount& amountIn, const std::vector<CScript>* vPrevScriptPubKeysIn = NULL, const std::vector<CAmount>* vPrevAmountsIn = NULL) : txTo(txToIn), nIn(nInIn), amount(amountIn), txdata(NULL), vPrevScriptPubKeys(vPrevScriptPubKeysIn), vPrevAmounts(vPrevAmountsIn) {}
     TransactionSignatureChecker(const CTransaction* txToIn, unsigned int nInIn, const CAmount& amountIn, const PrecomputedTransactionData& txdataIn, const std::vector<CScript>* vPrevScriptPubKeysIn = NULL, const std::vector<CAmount>* vPrevAmountsIn = NULL) : txTo(txToIn), nIn(nInIn), amount(amountIn), txdata(&txdataIn), vPrevScriptPubKeys(vPrevScriptPubKeysIn), vPrevAmounts(vPrevAmountsIn) {}
     bool CheckSig(const std::vector<unsigned char>& scriptSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const;
+    bool CheckPQSig(unsigned char alg, const std::vector<unsigned char>& vchSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode) const;
     bool CheckLockTime(const CScriptNum& nLockTime) const;
     bool CheckSequence(const CScriptNum& nSequence) const;
     int32_t GetVersion() const override { return txTo ? txTo->nVersion : 1; }

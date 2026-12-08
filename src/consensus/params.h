@@ -7,6 +7,7 @@
 #ifndef BITCOIN_CONSENSUS_PARAMS_H
 #define BITCOIN_CONSENSUS_PARAMS_H
 
+#include <limits>
 #include "uint256.h"
 #include <map>
 #include <string>
@@ -103,6 +104,18 @@ struct Params {
     int32_t nAuxpowChainId;
     bool fStrictChainId;
     bool fAllowLegacyBlocks;
+    /**
+     * OP_NOP9 is OP_CHECKSIGPQVERIFY from this height. Read from the parameters of height 0,
+     * as UAPMintHeight is. The largest int means it is not scheduled.
+     */
+    int nCheckSigPQHeight = std::numeric_limits<int>::max();
+    /**
+     * OP_CHECKSIGPQVERIFY takes Falcon-512 as well as SLH-DSA-SHA2-128s and ML-DSA-44. Falcon's
+     * standard, FIPS 206, is a draft, so this is set on regtest only.
+     */
+    bool fCheckSigPQFalcon = false;
+    /** OP_CHECKSIGPQVERIFY takes SHRINCS. Its BIP is a draft, so this is set on regtest only. */
+    bool fCheckSigPQShrincs = false;
 
     /** Height-aware consensus parameters */
     uint32_t nHeightEffective; // When these parameters come into use

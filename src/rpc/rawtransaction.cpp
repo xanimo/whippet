@@ -9,6 +9,12 @@
 #include "coins.h"
 #include "consensus/validation.h"
 #include "core_io.h"
+#include "chainparams.h"
+#include "crypto/falcon.h"
+#include "crypto/sha256.h"
+#include "crypto/mldsa.h"
+#include "crypto/shrincs.h"
+#include "crypto/sphincs.h"
 #include "init.h"
 #include "keystore.h"
 #include "validation.h"
@@ -16,11 +22,13 @@
 #include "net.h"
 #include "policy/policy.h"
 #include "primitives/transaction.h"
+#include "random.h"
 #include "rpc/server.h"
 #include "script/script.h"
 #include "script/script_error.h"
 #include "script/sign.h"
 #include "script/standard.h"
+#include "support/cleanse.h"
 #include "txmempool.h"
 #include "uint256.h"
 #include "utilstrencodings.h"
@@ -930,6 +938,197 @@ UniValue sendrawtransaction(const JSONRPCRequest& request)
     return hashTx.GetHex();
 }
 
+// Redeem script for an output locked to a post-quantum key
+static CScript PQRedeemScript(unsigned char alg, const std::vector<unsigned char>& pubkey)
+{
+    std::vector<unsigned char> commit(33);
+    commit[0] = alg;
+    CSHA256().Write(pubkey.data(), pubkey.size()).Finalize(&commit[1]);
+    return GetScriptForPQ(commit);
+}
+
+static unsigned char PQAlgFromName(const std::string& name, size_t& nSigSize)
+{
+    if (name == "falcon512") {
+        if (!Params().GetConsensus(0).fCheckSigPQFalcon)
+            throw JSONRPCError(RPC_MISC_ERROR, "Falcon-512 is not accepted on this chain");
+        nSigSize = PQ_FALCON512_SIG_SIZE;
+        return PQ_ALG_FALCON512;
+    }
+    if (name == "slhdsa128s") { nSigSize = PQ_SPHINCS128S_SIG_SIZE; return PQ_ALG_SPHINCS128S; }
+    if (name == "mldsa44") { nSigSize = PQ_MLDSA44_SIG_SIZE; return PQ_ALG_MLDSA44; }
+    if (name == "shrincs") {
+        if (!Params().GetConsensus(0).fCheckSigPQShrincs)
+            throw JSONRPCError(RPC_MISC_ERROR, "SHRINCS is not accepted on this chain");
+        nSigSize = PQ_SHRINCS_SIG_SIZE_MAX;
+        return PQ_ALG_SHRINCS;
+    }
+    throw JSONRPCError(RPC_INVALID_PARAMETER, "algorithm is falcon512, slhdsa128s, mldsa44 or shrincs");
+}
+
+static void PushSplit(CScript& script, const std::vector<unsigned char>& data)
+{
+    for (size_t pos = 0; pos < data.size(); pos += MAX_SCRIPT_ELEMENT_SIZE) {
+        size_t n = std::min((size_t)MAX_SCRIPT_ELEMENT_SIZE, data.size() - pos);
+        script << std::vector<unsigned char>(data.begin() + pos, data.begin() + pos + n);
+    }
+}
+
+UniValue pqkeygen(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() != 1)
+        throw runtime_error(
+            "pqkeygen \"algorithm\"\n"
+            "\nGenerate a post-quantum key pair and the P2SH output that locks to it. Regtest only.\n"
+            "\nArguments:\n"
+            "1. \"algorithm\"    (string, required) falcon512, slhdsa128s, mldsa44 or shrincs. A shrincs key has\n"
+            "                                    no stateful leaves, and signs with the stateless path only.\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"pubkey\": \"hex\",\n"
+            "  \"seckey\": \"hex\",\n"
+            "  \"scriptPubKey\": \"hex\",   (string) the output script that pays to the key directly\n"
+            "  \"redeemScript\": \"hex\",   (string) the same script, for the P2SH output at address\n"
+            "  \"address\": \"address\"\n"
+            "}\n");
+    if (Params().GetConsensus(0).nCheckSigPQHeight == std::numeric_limits<int>::max())
+        throw JSONRPCError(RPC_MISC_ERROR, "OP_CHECKSIGPQVERIFY is not enabled on this chain");
+
+    size_t nSigSize;
+    unsigned char alg = PQAlgFromName(request.params[0].get_str(), nSigSize);
+    std::vector<unsigned char> pubkey, seckey;
+    if (alg == PQ_ALG_FALCON512) {
+        CFalcon512KeyPair key;
+        if (!key.Generate()) throw JSONRPCError(RPC_INTERNAL_ERROR, "key generation failed");
+        pubkey = key.GetPubKey(); seckey = key.GetSecKey();
+    } else if (alg == PQ_ALG_MLDSA44) {
+        CMLDSA44KeyPair key;
+        if (!key.Generate()) throw JSONRPCError(RPC_INTERNAL_ERROR, "key generation failed");
+        pubkey = key.GetPubKey(); seckey = key.GetSecKey();
+    } else if (alg == PQ_ALG_SHRINCS) {
+        unsigned char seed[SHRINCS_SEED_BYTES];
+        // 32 bytes a call at most
+        GetStrongRandBytes(seed, 32);
+        GetStrongRandBytes(seed + 32, sizeof(seed) - 32);
+        pubkey.resize(SHRINCS_PUBLICKEY_BYTES);
+        seckey.resize(SHRINCS_SECRETKEY_BYTES);
+        ShrincsKeyGen(seed, pubkey.data(), seckey.data());
+        memory_cleanse(seed, sizeof(seed));
+    } else {
+        CSphincsKeyPair key;
+        if (!key.Generate()) throw JSONRPCError(RPC_INTERNAL_ERROR, "key generation failed");
+        pubkey = key.GetPubKey(); seckey = key.GetSecKey();
+    }
+    CScript redeemScript = PQRedeemScript(alg, pubkey);
+
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("pubkey", HexStr(pubkey));
+    result.pushKV("seckey", HexStr(seckey));
+    // the same script pays to the key with no hash around it
+    result.pushKV("scriptPubKey", HexStr(redeemScript.begin(), redeemScript.end()));
+    result.pushKV("redeemScript", HexStr(redeemScript.begin(), redeemScript.end()));
+    result.pushKV("address", CBitcoinAddress(CScriptID(redeemScript)).ToString());
+    return result;
+}
+
+UniValue pqsignrawtransaction(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() != 5)
+        throw runtime_error(
+            "pqsignrawtransaction \"hexstring\" n \"algorithm\" \"pubkey\" \"seckey\"\n"
+            "\nSign input n of a transaction that spends an output from pqkeygen, bare or P2SH, with SIGHASH_ALL. Every output the\n"
+            "transaction spends has to be unspent in the chain or the mempool, since the signature commits to all\n"
+            "their amounts and scripts. Regtest only.\n"
+            "\nResult:\n"
+            "\"hex\"    (string) the transaction with the scriptSig of input n set\n");
+    if (Params().GetConsensus(0).nCheckSigPQHeight == std::numeric_limits<int>::max())
+        throw JSONRPCError(RPC_MISC_ERROR, "OP_CHECKSIGPQVERIFY is not enabled on this chain");
+
+    CMutableTransaction mtx;
+    if (!DecodeHexTx(mtx, request.params[0].get_str(), true))
+        throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
+    int nIn = request.params[1].get_int();
+    if (nIn < 0 || (size_t)nIn >= mtx.vin.size())
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "no such input");
+    size_t nSigSize;
+    unsigned char alg = PQAlgFromName(request.params[2].get_str(), nSigSize);
+    std::vector<unsigned char> pubkey = ParseHexV(request.params[3], "pubkey");
+    std::vector<unsigned char> seckey = ParseHexV(request.params[4], "seckey");
+
+    std::vector<CTxOut> spent;
+    {
+        LOCK2(cs_main, mempool.cs);
+        CCoinsViewMemPool viewMempool(pcoinsTip, mempool);
+        for (const CTxIn& txin : mtx.vin) {
+            CCoins coins;
+            if (!viewMempool.GetCoins(txin.prevout.hash, coins) || !coins.IsAvailable(txin.prevout.n))
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "an input spends no unspent output");
+            spent.push_back(coins.vout[txin.prevout.n]);
+        }
+    }
+
+    CScript redeemScript = PQRedeemScript(alg, pubkey);
+    const bool fBare = spent[nIn].scriptPubKey == redeemScript;
+    const CTransaction tx(mtx);
+    PrecomputedTransactionData txdata(tx);
+    txdata.InitPQ(tx, std::move(spent));
+    uint256 hash;
+    if (!PQSignatureHash(hash, redeemScript, tx, nIn, SIGHASH_ALL, txdata))
+        throw JSONRPCError(RPC_INTERNAL_ERROR, "no signature hash");
+
+    std::vector<unsigned char> sig;
+    const unsigned char* ctx = (const unsigned char*)PQ_SIG_CONTEXT.data();
+    if (alg == PQ_ALG_FALCON512) {
+        if (pubkey.size() != FALCON512_PUBLICKEY_BYTES || seckey.size() != FALCON512_SECRETKEY_BYTES)
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");
+        CFalcon512KeyPair key;
+        key.SetKeys(pubkey.data(), seckey.data());
+        // sign again until the signature fits the padded length
+        const std::vector<unsigned char> msg = PQFalconMessage(hash);
+        do {
+            if (!key.Sign(msg.data(), msg.size(), sig)) throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
+        } while (sig.size() > nSigSize);
+        sig.resize(nSigSize, 0);
+    } else if (alg == PQ_ALG_MLDSA44) {
+        if (pubkey.size() != MLDSA44_PUBLICKEY_BYTES || seckey.size() != MLDSA44_SECRETKEY_BYTES)
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");
+        CMLDSA44KeyPair key;
+        key.SetKeys(pubkey.data(), seckey.data());
+        if (!key.Sign(hash.begin(), 32, sig, ctx, PQ_SIG_CONTEXT.size()) || sig.size() != nSigSize)
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
+    } else if (alg == PQ_ALG_SHRINCS) {
+        if (pubkey.size() != SHRINCS_PUBLICKEY_BYTES || seckey.size() != SHRINCS_SECRETKEY_BYTES)
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");
+        unsigned char rnd[16];
+        GetStrongRandBytes(rnd, sizeof(rnd));
+        sig.resize(nSigSize);
+        if (!ShrincsSignStateless(seckey.data(), hash.begin(), 32, ctx, PQ_SIG_CONTEXT.size(), rnd, sig.data()))
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
+    } else {
+        if (pubkey.size() != SPHINCS_PUBLICKEY_BYTES || seckey.size() != SPHINCS_SECRETKEY_BYTES)
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");
+        CSphincsKeyPair key;
+        key.SetKeys(pubkey.data(), seckey.data());
+        if (!key.Sign(hash.begin(), 32, sig, ctx, PQ_SIG_CONTEXT.size()) || sig.size() != nSigSize)
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
+    }
+    sig.push_back(SIGHASH_ALL);
+
+    CScript scriptSig;
+    PushSplit(scriptSig, sig);
+    if (alg == PQ_ALG_SHRINCS) {
+        // a shorter signature than the longest leaves empty pushes
+        for (size_t n = (sig.size() + MAX_SCRIPT_ELEMENT_SIZE - 1) / MAX_SCRIPT_ELEMENT_SIZE; n * MAX_SCRIPT_ELEMENT_SIZE < PQ_SHRINCS_SIG_SIZE_MAX + 1; n++)
+            scriptSig << std::vector<unsigned char>();
+    }
+    PushSplit(scriptSig, pubkey);
+    // a bare output holds the script itself
+    if (!fBare)
+        scriptSig << std::vector<unsigned char>(redeemScript.begin(), redeemScript.end());
+    mtx.vin[nIn].scriptSig = scriptSig;
+    return EncodeHexTx(mtx);
+}
+
 static const CRPCCommand commands[] =
 { //  category              name                      actor (function)         okSafeMode
   //  --------------------- ------------------------  -----------------------  ----------
@@ -939,6 +1138,9 @@ static const CRPCCommand commands[] =
     { "rawtransactions",    "decodescript",           &decodescript,           true,  {"hexstring"} },
     { "rawtransactions",    "sendrawtransaction",     &sendrawtransaction,     false, {"hexstring","allowhighfees"} },
     { "rawtransactions",    "signrawtransaction",     &signrawtransaction,     false, {"hexstring","prevtxs","privkeys","sighashtype"} }, /* uses wallet if enabled */
+
+    { "hidden",             "pqkeygen",               &pqkeygen,               true,  {"algorithm"} },
+    { "hidden",             "pqsignrawtransaction",   &pqsignrawtransaction,   true,  {"hexstring","n","algorithm","pubkey","seckey"} },
 
     { "blockchain",         "gettxoutproof",          &gettxoutproof,          true,  {"txids", "blockhash"} },
     { "blockchain",         "verifytxoutproof",       &verifytxoutproof,       true,  {"proof"} },

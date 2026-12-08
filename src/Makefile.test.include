@@ -77,6 +77,7 @@ JSON_TEST_FILES = \
   test/data/falcon512_kat.json \
   test/data/shrincs.json \
   test/data/shrincs_sign.json \
+  test/data/shrincs_spend.json \
   test/data/slhdsa_sha2_128s.json \
   test/data/mldsa44.json \
   test/data/slhdsa_sha2_128s_siggen.json
@@ -112,6 +113,7 @@ BITCOIN_TESTS =\
   test/cuckoocache_tests.cpp \
   test/DoS_tests.cpp \
   test/whippet_tests.cpp \
+  test/checksigpq_tests.cpp \
   test/falcon_tests.cpp \
   test/falcon512_fft_tests.cpp \
   test/falcon512_fpr_tests.cpp \

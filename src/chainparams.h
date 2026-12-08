@@ -141,4 +141,19 @@ void UpdateRegtestUAPMintHeight(int nHeight);
  */
 void UpdateRegtestChainIdFixHeight(int nHeight);
 
+/**
+ * Enable OP_CHECKSIGPQVERIFY on regtest from the given height and not before.
+ */
+void UpdateRegtestCheckSigPQHeight(int nHeight);
+
+/**
+ * Sets whether regtest accepts Falcon-512 in OP_CHECKSIGPQVERIFY.
+ */
+void UpdateRegtestCheckSigPQFalcon(bool fFalcon);
+
+/**
+ * Sets whether regtest accepts SHRINCS in OP_CHECKSIGPQVERIFY.
+ */
+void UpdateRegtestCheckSigPQShrincs(bool fShrincs);
+
 #endif // BITCOIN_CHAINPARAMS_H
