@@ -124,7 +124,7 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool w
 bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled = false, const bool pqEnabled = false, const bool pqFalcon = false);
     /**
      * Check for a scriptSig that spends an OP_CHECKSIGPQVERIFY redeem script, a Falcon-512 one only if fFalcon
-     * and a SHRINCS one only if fShrincs
+     * and a SHRINCS one only if fShrincs. AreInputsStandard refuses such a spend.
      */
 bool IsPQSpend(const CScript& scriptSig, bool fFalcon = true, bool fShrincs = true);
     /**
