@@ -1061,6 +1061,27 @@ BOOST_AUTO_TEST_CASE(shrincs)
 }
 
 
+BOOST_AUTO_TEST_CASE(checksigpq_v2_carrier_redeem_is_not_a_pq_spend)
+{
+    // phase 1 v2 carrier redeem: <33 byte key> OP_CHECKSIGVERIFY, five OP_SHA256 <hash> OP_EQUALVERIFY, OP_TRUE
+    for (unsigned char prefix : {0x02, 0x03}) {
+        valtype key(33, 0x11);
+        key[0] = prefix;
+        CScript redeem = CScript() << key << OP_CHECKSIGVERIFY;
+        for (int i = 0; i < 5; i++)
+            redeem << OP_SHA256 << valtype(32, 0x20 + i) << OP_EQUALVERIFY;
+        redeem << OP_TRUE;
+        BOOST_CHECK_EQUAL(redeem.size(), 211U);
+        const valtype vchRedeem(redeem.begin(), redeem.end());
+        const CScript scriptSig = CScript() << valtype(72, 0x30) << valtype(445, 0x01) << valtype(445, 0x02) << valtype(445, 0x03) << vchRedeem;
+        BOOST_CHECK(!IsPQSpend(scriptSig));
+        // the same 33 bytes are a commitment GetScriptForPQ accepts, so only the whole compare rejects it
+        const CScript pq = GetScriptForPQ(key);
+        BOOST_CHECK(!pq.empty());
+        BOOST_CHECK(IsPQSpend(CScript() << valtype(pq.begin(), pq.end())));
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE(checksigpq_chain_tests)
