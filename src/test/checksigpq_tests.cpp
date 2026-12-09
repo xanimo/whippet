@@ -1082,6 +1082,62 @@ BOOST_AUTO_TEST_CASE(checksigpq_v2_carrier_redeem_is_not_a_pq_spend)
     }
 }
 
+BOOST_AUTO_TEST_CASE(checksigpq_v2_carrier_reveal_is_standard)
+{
+    // part 0 of an ML-DSA-44 reveal, laid out as PQCBuildCarrierPartScriptSigV2 does at edtubbs/dogecoin 74dc6b8659
+    valtype payload(1312, 0x44);
+    payload.resize(1312 + 2420, 0x55);
+    const valtype tag = ParseHex("44494c3246554c4c"), hdr = ParseHex("0200030005200e94");
+    const valtype chunk[3] = {valtype(payload.begin(), payload.begin() + 445), valtype(payload.begin() + 445, payload.begin() + 890),
+                              valtype(payload.begin() + 890, payload.begin() + 1335)};
+    valtype sig(73, 0x01);
+    sig[0] = 0x30;
+    sig[1] = 0x44;
+    CScript redeem = CScript() << ParseHex("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798") << OP_CHECKSIGVERIFY;
+    for (const valtype* item : {&chunk[2], &chunk[1], &chunk[0], &hdr, &tag}) {
+        valtype hash(CSHA256::OUTPUT_SIZE);
+        CSHA256().Write(item->data(), item->size()).Finalize(hash.data());
+        redeem << OP_SHA256 << hash << OP_EQUALVERIFY;
+    }
+    redeem << OP_TRUE;
+    const CScript scriptSig = CScript() << tag << hdr << chunk[0] << chunk[1] << chunk[2] << sig << valtype(redeem.begin(), redeem.end());
+
+    // the same bytes that builder returns
+    valtype hash(CSHA256::OUTPUT_SIZE);
+    CSHA256().Write(scriptSig.data(), scriptSig.size()).Finalize(hash.data());
+    BOOST_CHECK_EQUAL(HexStr(hash), "fee040f7ac1c2d9e468f60a73a8984f434ddfdd6f396666c94b4e7202adf1478");
+    BOOST_CHECK_EQUAL(redeem.size(), 211U);
+    BOOST_CHECK_EQUAL(scriptSig.size(), 1649U);
+
+    CMutableTransaction create;
+    create.nVersion = 1;
+    create.vin.resize(1);
+    create.vout.assign(1, CTxOut(COIN, GetScriptForDestination(CScriptID(redeem))));
+    CMutableTransaction spend;
+    spend.nVersion = 1;
+    spend.vin.resize(1);
+    spend.vin[0].prevout = COutPoint(create.GetHash(), 0);
+    spend.vin[0].scriptSig = scriptSig;
+    spend.vout.assign(1, CTxOut(COIN / 2, GetScriptForDestination(CKeyID(uint160()))));
+    CCoinsView dummy;
+    CCoinsViewCache coins(&dummy);
+    coins.ModifyCoins(create.GetHash())->FromTx(create, 0);
+
+    std::string reason;
+    BOOST_CHECK(!IsPQSpend(scriptSig));
+    BOOST_CHECK_MESSAGE(IsStandardTx(CTransaction(spend), reason, false, false), reason);
+    BOOST_CHECK_MESSAGE(IsStandardTx(CTransaction(spend), reason, false, true), reason);
+    BOOST_CHECK(AreInputsStandard(CTransaction(spend), coins));
+
+    // two bytes more is over the limit
+    spend.vin[0].scriptSig = CScript() << OP_0 << OP_0;
+    spend.vin[0].scriptSig += scriptSig;
+    BOOST_CHECK_EQUAL(spend.vin[0].scriptSig.size(), 1651U);
+    BOOST_CHECK(!IsStandardTx(CTransaction(spend), reason, false, false));
+    BOOST_CHECK_EQUAL(reason, "scriptsig-size");
+    BOOST_CHECK(!AreInputsStandard(CTransaction(spend), coins));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE(checksigpq_chain_tests)
