@@ -1136,6 +1136,33 @@ BOOST_AUTO_TEST_CASE(checksigpq_v2_carrier_reveal_is_standard)
     BOOST_CHECK(!IsStandardTx(CTransaction(spend), reason, false, false));
     BOOST_CHECK_EQUAL(reason, "scriptsig-size");
     BOOST_CHECK(!AreInputsStandard(CTransaction(spend), coins));
+
+    // the same layout under a real key runs to completion with the standard flags and the opcode active
+    CKey key;
+    key.MakeNewKey(true);
+    const CPubKey pubkey = key.GetPubKey();
+    CScript live = CScript() << ToByteVector(pubkey);
+    live.insert(live.end(), redeem.begin() + 34, redeem.end());
+    BOOST_CHECK_EQUAL(live.size(), 211U);
+    create.vout[0].scriptPubKey = GetScriptForDestination(CScriptID(live));
+    spend.vin[0].prevout = COutPoint(create.GetHash(), 0);
+    spend.vin[0].scriptSig = CScript();
+    valtype liveSig;
+    BOOST_REQUIRE(key.Sign(SignatureHash(live, CTransaction(spend), 0, SIGHASH_ALL, COIN, SIGVERSION_BASE), liveSig));
+    liveSig.push_back(SIGHASH_ALL);
+    spend.vin[0].scriptSig = CScript() << tag << hdr << chunk[0] << chunk[1] << chunk[2] << liveSig << valtype(live.begin(), live.end());
+    BOOST_CHECK(spend.vin[0].scriptSig.size() <= 1650);
+    const unsigned int flags = STANDARD_SCRIPT_VERIFY_FLAGS | PQ_FLAGS | SCRIPT_VERIFY_CHECKSIGPQ_SHRINCS;
+    ScriptError err;
+    const CTransaction txSpend(spend);
+    BOOST_CHECK(VerifyScript(txSpend.vin[0].scriptSig, create.vout[0].scriptPubKey, NULL, flags, TransactionSignatureChecker(&txSpend, 0, COIN), &err));
+    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_OK);
+    // a changed chunk no longer matches its hash
+    valtype changed(chunk[1]);
+    changed[0] ^= 1;
+    const CScript scriptSigChanged = CScript() << tag << hdr << chunk[0] << changed << chunk[2] << liveSig << valtype(live.begin(), live.end());
+    BOOST_CHECK(!VerifyScript(scriptSigChanged, create.vout[0].scriptPubKey, NULL, flags, TransactionSignatureChecker(&txSpend, 0, COIN), &err));
+    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_EQUALVERIFY);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
