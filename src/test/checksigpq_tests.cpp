@@ -437,14 +437,22 @@ BOOST_AUTO_TEST_CASE(sigops)
     BOOST_CHECK_EQUAL((CScript() << commit << OP_CHECKSIGPQVERIFY << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), 1 + PQ_SPHINCS128S_SIGOPS);
     BOOST_CHECK_EQUAL((CScript() << commit << OP_NOP << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), PQ_SPHINCS128S_SIGOPS);
 
-    // as ML-DSA-44 after an ML-DSA-44 commitment, and as SLH-DSA after an unknown one
+    // as ML-DSA-44 after an ML-DSA-44 commitment, and not at all after a push that names no algorithm
     valtype mldsa(commit);
     mldsa[0] = PQ_ALG_MLDSA44;
     BOOST_CHECK_EQUAL((CScript() << mldsa << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), PQ_MLDSA44_SIGOPS);
     BOOST_CHECK_EQUAL((CScript() << mldsa << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, false), 0U);
     valtype unknown(commit);
     unknown[0] = 0x05;
-    BOOST_CHECK_EQUAL((CScript() << unknown << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), PQ_SPHINCS128S_SIGOPS);
+    BOOST_CHECK_EQUAL((CScript() << unknown << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), 0U);
+    BOOST_CHECK_EQUAL((CScript() << valtype(32, 0x02) << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), 0U);
+    BOOST_CHECK_EQUAL((CScript() << valtype() << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), 0U);
+    // as SLH-DSA after anything that is not a push, whatever that leaves on the stack
+    BOOST_CHECK_EQUAL((CScript() << unknown << OP_DUP << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), PQ_SPHINCS128S_SIGOPS);
+    BOOST_CHECK_EQUAL((CScript() << OP_1 << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), PQ_SPHINCS128S_SIGOPS);
+    // and as SHRINCS after a SHRINCS commitment on every chain, as Falcon-512 is
+    unknown[0] = PQ_ALG_SHRINCS;
+    BOOST_CHECK_EQUAL((CScript() << unknown << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), PQ_SHRINCS_SIGOPS);
 
     // in a P2WSH witness script, counted only where the opcode is enabled
     const CScript witnessScript = CScript() << mldsa << OP_CHECKSIGPQVERIFY << OP_1;
